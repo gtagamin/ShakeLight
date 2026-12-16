@@ -114,7 +114,24 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="বেশি = হালকা ঝাঁকিতেই কাজ করবে"
+                android:text="বেশি = হালকা ঝাঁকিতেই কাজ করবে, কম = জোরে ঝাঁকাতে হবে"
+                android:textColor="#8A93A3"
+                android:textSize="12sp" />
+
+            <Switch
+                android:id="@+id/pocketGuard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:text="পকেটে থাকলে শেক বন্ধ"
+                android:textColor="#C9D1DC"
+                android:textSize="15sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="ফোনের উপরের সেন্সর ঢাকা থাকলে ঝাঁকুনি ধরবে না"
                 android:textColor="#8A93A3"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -214,6 +231,15 @@
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/serviceStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:textColor="#FFC83D"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
                 android:id="@+id/batteryStatus"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -231,6 +257,28 @@
                 android:focusable="true"
                 android:gravity="center"
                 android:text="ব্যাটারি অপটিমাইজেশন বন্ধ করো"
+                android:textColor="#1A1300"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="Infinix/Tecno/Xiaomi/Oppo/Vivo ফোনে: নিচের বাটন চেপে Shake Light-এর Auto-start চালু করো। অ্যাপ সেটিংস খুললে Battery থেকে 'No restrictions' দাও।"
+                android:textColor="#8A93A3"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/autostartButton"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/button"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="Autostart চালু করো"
                 android:textColor="#1A1300"
                 android:textSize="15sp"
                 android:textStyle="bold" />
