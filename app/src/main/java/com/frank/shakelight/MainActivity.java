@@ -2,59 +2,163 @@ package com.frank.shakelight;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.hardware.camera2.CameraManager;
+import android.net.Uri;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.View;
+import android.widget.CompoundButton;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 
 public class MainActivity extends Activity {
     private SharedPreferences prefs;
+    private CameraManager cameraManager;
+    private String cameraId;
+    private boolean torchOn = false;
+    private TextView powerButton, statusText;
+
+    private final CameraManager.TorchCallback torchCallback = new CameraManager.TorchCallback() {
+        @Override public void onTorchModeChanged(String id, boolean enabled) {
+            if (id.equals(cameraId)) { torchOn = enabled; renderTorch(); }
+        }
+    };
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         setContentView(R.layout.activity_main);
-        prefs = getSharedPreferences(ShakeService.PREFS, MODE_PRIVATE);
+        prefs = getSharedPreferences(Torch.PREFS, MODE_PRIVATE);
+        cameraManager = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+        cameraId = Torch.findFlashCamera(cameraManager);
 
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
 
+        powerButton = findViewById(R.id.powerButton);
+        statusText = findViewById(R.id.statusText);
+        powerButton.setOnClickListener(v -> Torch.set(this, cameraManager, cameraId, !torchOn));
+        if (cameraId == null) {
+            statusText.setText("এই ফোনে ফ্ল্যাশলাইট পাওয়া যায়নি");
+            powerButton.setEnabled(false);
+        }
+
+        // Shake on/off
         Switch enable = findViewById(R.id.enable);
-        enable.setChecked(prefs.getBoolean("enabled", false));
+        TextView shakeHint = findViewById(R.id.shakeHint);
+        enable.setChecked(prefs.getBoolean(Torch.KEY_ENABLED, false));
+        shakeHint.setText(enable.isChecked() ? "চালু — ফোনটা জোরে দুই-তিনবার ঝাঁকাও" : "বন্ধ");
         if (enable.isChecked()) startSvc();
         enable.setOnCheckedChangeListener((v, on) -> {
-            prefs.edit().putBoolean("enabled", on).apply();
-            if (on) startSvc(); else stopService(new Intent(this, ShakeService.class));
+            prefs.edit().putBoolean(Torch.KEY_ENABLED, on).apply();
+            shakeHint.setText(on ? "চালু — ফোনটা জোরে দুই-তিনবার ঝাঁকাও" : "বন্ধ");
+            if (on) {
+                startSvc();
+                if (!batteryIgnored()) askBatteryExemption();
+            } else {
+                stopService(new Intent(this, ShakeService.class));
+            }
         });
 
-        bind(R.id.sensitivity, R.id.sensitivityLabel, ShakeService.KEY_SENSITIVITY, 50,
-                "শেক সেনসিটিভিটি: %d%%  (বেশি = হালকা ঝাঁকিতেই কাজ করবে)");
+        // Battery optimization: so Android doesn't kill the app in the background
+        findViewById(R.id.batteryButton).setOnClickListener(v -> askBatteryExemption());
 
-        SeekBar bright = findViewById(R.id.brightness);
-        TextView brightLabel = findViewById(R.id.brightnessLabel);
-        if (Build.VERSION.SDK_INT >= 33) {
-            bind(R.id.brightness, R.id.brightnessLabel, ShakeService.KEY_BRIGHTNESS, 100,
-                    "লাইটের উজ্জ্বলতা: %d%%  (সব ফোনে কাজ নাও করতে পারে)");
+        // Sensitivity
+        bindSlider(R.id.sensitivity, R.id.sensitivityValue, Torch.KEY_SENSITIVITY, 60, 0);
+
+        // Brightness
+        View brightCard = findViewById(R.id.brightnessCard);
+        if (Torch.supportsBrightness(cameraManager, cameraId)) {
+            bindSlider(R.id.brightness, R.id.brightnessValue, Torch.KEY_BRIGHTNESS, 100, 1);
         } else {
-            bright.setEnabled(false);
-            brightLabel.setText("লাইটের উজ্জ্বলতা: এই ফোনে (Android 13 এর নিচে) বদলানো যায় না");
+            brightCard.setVisibility(View.GONE);
+        }
+
+        // Vibration
+        bindSwitch(R.id.vibrateOn, Torch.KEY_VIBRATE_ON, (v, on) -> { if (on) Torch.vibrate(this, true); });
+        bindSwitch(R.id.vibrateOff, Torch.KEY_VIBRATE_OFF, (v, on) -> { if (on) Torch.vibrate(this, false); });
+
+        renderTorch();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        renderBattery();
+    }
+
+    private boolean batteryIgnored() {
+        if (Build.VERSION.SDK_INT < 23) return true;
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        return pm.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    private void askBatteryExemption() {
+        if (batteryIgnored()) return;
+        try {
+            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Exception e) {
+            try { startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); }
+            catch (Exception ignored) { }
         }
     }
 
-    private void bind(int seekId, int labelId, String key, int def, String fmt) {
+    private void renderBattery() {
+        TextView status = findViewById(R.id.batteryStatus);
+        View button = findViewById(R.id.batteryButton);
+        if (batteryIgnored()) {
+            status.setText("✓ ব্যাটারি অপটিমাইজেশন বন্ধ — অ্যাপ ব্যাকগ্রাউন্ডে চালু থাকবে");
+            button.setVisibility(View.GONE);
+        } else {
+            status.setText("এটা চালু থাকলে ফোন অ্যাপটা ব্যাকগ্রাউন্ডে বন্ধ করে দিতে পারে");
+            button.setVisibility(View.VISIBLE);
+        }
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        if (cameraId != null) cameraManager.registerTorchCallback(torchCallback, null);
+    }
+
+    @Override protected void onStop() {
+        if (cameraId != null) cameraManager.unregisterTorchCallback(torchCallback);
+        super.onStop();
+    }
+
+    private void renderTorch() {
+        powerButton.setText(torchOn ? "ON" : "OFF");
+        powerButton.setBackgroundResource(torchOn ? R.drawable.power_on : R.drawable.power_off);
+        powerButton.setTextColor(torchOn ? 0xFF1A1300 : 0xFF8A93A3);
+        if (cameraId != null) statusText.setText(torchOn ? "লাইট জ্বলছে" : "লাইট বন্ধ");
+    }
+
+    private void bindSwitch(int id, String key, CompoundButton.OnCheckedChangeListener extra) {
+        Switch s = findViewById(id);
+        s.setChecked(prefs.getBoolean(key, true));
+        s.setOnCheckedChangeListener((v, on) -> {
+            prefs.edit().putBoolean(key, on).apply();
+            extra.onCheckedChanged(v, on);
+        });
+    }
+
+    private void bindSlider(int seekId, int valueId, String key, int def, int min) {
         SeekBar sb = findViewById(seekId);
-        TextView label = findViewById(labelId);
+        TextView value = findViewById(valueId);
         int val = prefs.getInt(key, def);
         sb.setProgress(val);
-        label.setText(String.format(fmt, val));
+        value.setText(val + "%");
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
-                if (key.equals(ShakeService.KEY_BRIGHTNESS) && p < 1) p = 1;
-                prefs.edit().putInt(key, p).apply();
-                label.setText(String.format(fmt, p));
+                int v = Math.max(min, p);
+                prefs.edit().putInt(key, v).apply();
+                value.setText(v + "%");
             }
             @Override public void onStartTrackingTouch(SeekBar s) { }
             @Override public void onStopTrackingTouch(SeekBar s) { }
