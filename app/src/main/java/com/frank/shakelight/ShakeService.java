@@ -49,11 +49,24 @@ public class ShakeService extends Service implements SensorEventListener,
     // Shake detection state
     private final float[] gravity = new float[3];
     private boolean gravityReady = false;
-    private float threshold = 14f;      // m/s^2 of motion (gravity removed)
-    private long lastPeakTime = 0;
-    private int peakCount = 0;
-    private int lastPeakSign = 0;
-    private long lastToggleTime = 0;
+    private float threshold = 14f;      // m/s^2 on one axis (gravity removed)
+    private int strokes = 0;            // fast back-and-forth strokes seen so far
+    private int strokeAxis = -1;
+    private int lastSign = 0;
+    private long lastStrokeTime = 0, firstStrokeTime = 0, lastToggleTime = 0;
+    private static final int NEEDED_STROKES = 4;   // left-right-left-right
+    private static final long MAX_GAP_MS = 300;    // quick flips only; walking is slower and softer
+    private static final long MAX_TOTAL_MS = 1500;
+
+    // Pocket guard: ignore shakes while the proximity sensor is covered.
+    private Sensor proximity;
+    private volatile boolean inPocket = false;
+    private final SensorEventListener proxListener = new SensorEventListener() {
+        @Override public void onSensorChanged(SensorEvent e) {
+            inPocket = e.values[0] < Math.min(3f, e.sensor.getMaximumRange());
+        }
+        @Override public void onAccuracyChanged(Sensor s, int a) { }
+    };
 
     private final CameraManager.TorchCallback torchCallback = new CameraManager.TorchCallback() {
         @Override public void onTorchModeChanged(String id, boolean enabled) {
@@ -76,6 +89,8 @@ public class ShakeService extends Service implements SensorEventListener,
         accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER, true);
         if (accel == null) accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         registerSensor();
+        proximity = sensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY);
+        if (proximity != null) sensorManager.registerListener(proxListener, proximity, SensorManager.SENSOR_DELAY_NORMAL);
 
         IntentFilter sf = new IntentFilter();
         sf.addAction(Intent.ACTION_SCREEN_OFF);
@@ -144,10 +159,10 @@ public class ShakeService extends Service implements SensorEventListener,
         if (Torch.KEY_SENSITIVITY.equals(key)) updateThreshold();
     }
 
-    /** Sensitivity 0..100 -> needs 22 m/s^2 (hard shake) down to 6 m/s^2 (light flick). */
+    /** Sensitivity 0..100 -> how hard each stroke of the shake must be. */
     private void updateThreshold() {
-        int s = prefs.getInt(Torch.KEY_SENSITIVITY, 60);
-        threshold = 22f - (s / 100f) * 16f;
+        int s = prefs.getInt(Torch.KEY_SENSITIVITY, 50);
+        threshold = 24f - (s / 100f) * 16f;   // 0% = 24, 50% = 16, 100% = 8 m/s^2
     }
 
     @Override public void onSensorChanged(SensorEvent e) {
@@ -158,35 +173,44 @@ public class ShakeService extends Service implements SensorEventListener,
             gravityReady = true;
             return;
         }
-        float lx = 0, ly = 0, lz = 0;
-        for (int i = 0; i < 3; i++) gravity[i] = alpha * gravity[i] + (1 - alpha) * e.values[i];
-        lx = e.values[0] - gravity[0];
-        ly = e.values[1] - gravity[1];
-        lz = e.values[2] - gravity[2];
-
-        // Use the dominant axis so a back-and-forth shake shows up as sign changes.
-        float ax = Math.abs(lx), ay = Math.abs(ly), az = Math.abs(lz);
-        float dom = ax >= ay && ax >= az ? lx : (ay >= az ? ly : lz);
-        float mag = (float) Math.sqrt(lx * lx + ly * ly + lz * lz);
-        if (mag < threshold) return;
-
+        float[] lin = new float[3];
+        for (int i = 0; i < 3; i++) {
+            gravity[i] = alpha * gravity[i] + (1 - alpha) * e.values[i];
+            lin[i] = e.values[i] - gravity[i];
+        }
         long now = System.currentTimeMillis();
-        if (now - lastToggleTime < 700) return;              // short cooldown after a toggle
-        int sign = dom >= 0 ? 1 : -1;
+        if (now - lastToggleTime < 1000) return;              // cooldown after a toggle
+        if (inPocket && prefs.getBoolean(Torch.KEY_POCKET, true)) { strokes = 0; return; }
 
-        if (now - lastPeakTime > 500) {                      // too slow: start over
-            peakCount = 1;
-            lastPeakSign = sign;
-            lastPeakTime = now;
+        // A shake in progress has to stay on the same axis (e.g. left-right).
+        boolean inShake = strokes > 0
+                && now - lastStrokeTime <= MAX_GAP_MS
+                && now - firstStrokeTime <= MAX_TOTAL_MS;
+        int axis = strokeAxis;
+        if (!inShake) {
+            axis = 0;
+            for (int i = 1; i < 3; i++) if (Math.abs(lin[i]) > Math.abs(lin[axis])) axis = i;
+        }
+        float v = lin[axis];
+        if (Math.abs(v) < threshold) return;
+        int sign = v > 0 ? 1 : -1;
+
+        if (inShake && sign == lastSign) {
+            lastStrokeTime = now;                             // same stroke, still moving
             return;
         }
-        if (sign != lastPeakSign && now - lastPeakTime > 40) { // direction flipped = one shake stroke
-            peakCount++;
-            lastPeakSign = sign;
-            lastPeakTime = now;
+        if (inShake) {
+            strokes++;                                        // direction flipped quickly = next stroke
+        } else {
+            strokes = 1;                                      // start a new shake
+            strokeAxis = axis;
+            firstStrokeTime = now;
         }
-        if (peakCount >= 3) {                                 // forth-back-forth = a real shake
-            peakCount = 0;
+        lastSign = sign;
+        lastStrokeTime = now;
+
+        if (strokes >= NEEDED_STROKES) {
+            strokes = 0;
             lastToggleTime = now;
             Torch.set(this, cameraManager, cameraId, !torchOn);
         }
@@ -198,6 +222,7 @@ public class ShakeService extends Service implements SensorEventListener,
         running = false;
         handler.removeCallbacksAndMessages(null);
         sensorManager.unregisterListener(this);
+        sensorManager.unregisterListener(proxListener);
         try { unregisterReceiver(screenReceiver); } catch (Exception ignored) { }
         prefs.unregisterOnSharedPreferenceChangeListener(this);
         if (cameraId != null) cameraManager.unregisterTorchCallback(torchCallback);
