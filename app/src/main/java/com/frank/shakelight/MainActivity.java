@@ -68,6 +68,7 @@ public class MainActivity extends Activity {
 
         // Battery optimization: so Android doesn't kill the app in the background
         findViewById(R.id.batteryButton).setOnClickListener(v -> askBatteryExemption());
+        findViewById(R.id.autostartButton).setOnClickListener(v -> openAutostart());
 
         // Sensitivity
         bindSlider(R.id.sensitivity, R.id.sensitivityValue, Torch.KEY_SENSITIVITY, 60, 0);
@@ -111,6 +112,11 @@ public class MainActivity extends Activity {
     }
 
     private void renderBattery() {
+        TextView run = findViewById(R.id.serviceStatus);
+        boolean en = prefs.getBoolean(Torch.KEY_ENABLED, false);
+        run.setText(!en ? "শেক বন্ধ আছে" : ShakeService.running
+                ? "✓ ব্যাকগ্রাউন্ডে চলছে — স্ক্রিন বন্ধ থাকলেও কাজ করবে"
+                : "⚠ চলছে না — নিচের দুইটা সেটিং ঠিক করো");
         TextView status = findViewById(R.id.batteryStatus);
         View button = findViewById(R.id.batteryButton);
         if (batteryIgnored()) {
@@ -166,7 +172,35 @@ public class MainActivity extends Activity {
     }
 
     private void startSvc() {
-        Intent i = new Intent(this, ShakeService.class);
-        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+        ShakeService.start(this);
+    }
+
+    /** Opens the phone maker's Autostart screen if there is one, otherwise this app's settings. */
+    private void openAutostart() {
+        String[][] targets = {
+            {"com.transsion.phonemaster", "com.cyin.himgr.autostart.AutoStartActivity"},
+            {"com.transsion.phonemaster", "com.cyin.himgr.applicationmanager.view.activities.AppLaunchManagerActivity"},
+            {"com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"},
+            {"com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"},
+            {"com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"},
+            {"com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"},
+            {"com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"},
+            {"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"},
+            {"com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
+            {"com.letv.android.letvsafe", "com.letv.android.letvsafe.AutobootManageActivity"},
+            {"com.asus.mobilemanager", "com.asus.mobilemanager.MainActivity"},
+        };
+        for (String[] t : targets) {
+            try {
+                Intent i = new Intent();
+                i.setComponent(new android.content.ComponentName(t[0], t[1]));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return;
+            } catch (Exception ignored) { }
+        }
+        Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+        i.setData(Uri.parse("package:" + getPackageName()));
+        startActivity(i);
     }
 }
