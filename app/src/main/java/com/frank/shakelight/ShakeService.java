@@ -38,6 +38,14 @@ public class ShakeService extends Service implements SensorEventListener,
     private final Handler handler = new Handler(Looper.getMainLooper());
     public static volatile boolean running = false;
 
+    // Live numbers for the test panel in the app.
+    static volatile float livePeak = 0, liveThreshold = 0;
+    static volatile int liveStrokes = 0, liveRate = 0;
+    static volatile boolean liveInPocket = false;
+    static volatile long lastEventTime = 0, lastTriggerTime = 0;
+    private long peakTime = 0, rateStart = 0;
+    private int rateCount = 0;
+
     // Some phones stop sending sensor data when the screen turns off.
     // Re-registering the sensor right after screen-off brings it back.
     private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
@@ -54,8 +62,8 @@ public class ShakeService extends Service implements SensorEventListener,
     private int strokeAxis = -1;
     private int lastSign = 0;
     private long lastStrokeTime = 0, firstStrokeTime = 0, lastToggleTime = 0;
-    private static final int NEEDED_STROKES = 4;   // left-right-left-right
-    private static final long MAX_GAP_MS = 300;    // quick flips only; walking is slower and softer
+    static final int NEEDED_STROKES = 3;           // right-left-right
+    private static final long MAX_GAP_MS = 400;    // quick flips only; walking is slower and softer
     private static final long MAX_TOTAL_MS = 1500;
 
     // Pocket guard: ignore shakes while the proximity sensor is covered.
@@ -64,6 +72,7 @@ public class ShakeService extends Service implements SensorEventListener,
     private final SensorEventListener proxListener = new SensorEventListener() {
         @Override public void onSensorChanged(SensorEvent e) {
             inPocket = e.values[0] < Math.min(3f, e.sensor.getMaximumRange());
+            liveInPocket = inPocket;
         }
         @Override public void onAccuracyChanged(Sensor s, int a) { }
     };
@@ -88,9 +97,8 @@ public class ShakeService extends Service implements SensorEventListener,
         // Prefer the "wake-up" accelerometer: it keeps reporting while the phone sleeps.
         accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER, true);
         if (accel == null) accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
-        registerSensor();
         proximity = sensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY);
-        if (proximity != null) sensorManager.registerListener(proxListener, proximity, SensorManager.SENSOR_DELAY_NORMAL);
+        registerSensor();
 
         IntentFilter sf = new IntentFilter();
         sf.addAction(Intent.ACTION_SCREEN_OFF);
@@ -135,6 +143,13 @@ public class ShakeService extends Service implements SensorEventListener,
         sensorManager.unregisterListener(this);
         gravityReady = false;
         sensorManager.registerListener(this, accel, SensorManager.SENSOR_DELAY_GAME, 0);
+        // Re-register proximity too, so a stale "covered" reading can't block shakes.
+        if (proximity != null) {
+            sensorManager.unregisterListener(proxListener);
+            inPocket = false;
+            liveInPocket = false;
+            sensorManager.registerListener(proxListener, proximity, SensorManager.SENSOR_DELAY_NORMAL);
+        }
     }
 
     /** App swiped away from recents: bring the service back a second later. */
@@ -162,12 +177,13 @@ public class ShakeService extends Service implements SensorEventListener,
     /** Sensitivity 0..100 -> how hard each stroke of the shake must be. */
     private void updateThreshold() {
         int s = prefs.getInt(Torch.KEY_SENSITIVITY, 50);
-        threshold = 24f - (s / 100f) * 16f;   // 0% = 24, 50% = 16, 100% = 8 m/s^2
+        threshold = 16f - (s / 100f) * 11f;   // 0% = 16, 50% = 10.5, 100% = 5 m/s^2
+        liveThreshold = threshold;
     }
 
     @Override public void onSensorChanged(SensorEvent e) {
         // Separate gravity from real hand motion with a low-pass filter.
-        final float alpha = 0.8f;
+        final float alpha = 0.9f;
         if (!gravityReady) {
             System.arraycopy(e.values, 0, gravity, 0, 3);
             gravityReady = true;
@@ -179,6 +195,14 @@ public class ShakeService extends Service implements SensorEventListener,
             lin[i] = e.values[i] - gravity[i];
         }
         long now = System.currentTimeMillis();
+        // Live numbers for the app's test panel
+        lastEventTime = now;
+        rateCount++;
+        if (now - rateStart >= 1000) { liveRate = rateCount; rateCount = 0; rateStart = now; }
+        float m = Math.max(Math.abs(lin[0]), Math.max(Math.abs(lin[1]), Math.abs(lin[2])));
+        if (m > livePeak || now - peakTime > 1500) { livePeak = m; peakTime = now; }
+        liveStrokes = (now - lastStrokeTime <= MAX_GAP_MS) ? strokes : 0;
+
         if (now - lastToggleTime < 1000) return;              // cooldown after a toggle
         if (inPocket && prefs.getBoolean(Torch.KEY_POCKET, true)) { strokes = 0; return; }
 
@@ -212,6 +236,7 @@ public class ShakeService extends Service implements SensorEventListener,
         if (strokes >= NEEDED_STROKES) {
             strokes = 0;
             lastToggleTime = now;
+            lastTriggerTime = now;
             Torch.set(this, cameraManager, cameraId, !torchOn);
         }
     }
