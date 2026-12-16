@@ -11,6 +11,9 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import java.util.Locale;
 import android.view.View;
 import android.widget.CompoundButton;
 import android.widget.SeekBar;
@@ -22,7 +25,11 @@ public class MainActivity extends Activity {
     private CameraManager cameraManager;
     private String cameraId;
     private boolean torchOn = false;
-    private TextView powerButton, statusText;
+    private TextView powerButton, statusText, diag;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable diagLoop = new Runnable() {
+        @Override public void run() { renderDiag(); handler.postDelayed(this, 200); }
+    };
 
     private final CameraManager.TorchCallback torchCallback = new CameraManager.TorchCallback() {
         @Override public void onTorchModeChanged(String id, boolean enabled) {
@@ -53,11 +60,11 @@ public class MainActivity extends Activity {
         Switch enable = findViewById(R.id.enable);
         TextView shakeHint = findViewById(R.id.shakeHint);
         enable.setChecked(prefs.getBoolean(Torch.KEY_ENABLED, false));
-        shakeHint.setText(enable.isChecked() ? "চালু — দ্রুত এদিক-ওদিক ২ বার ঝাঁকাও" : "বন্ধ");
+        shakeHint.setText(enable.isChecked() ? "চালু — দ্রুত ডানে-বামে-ডানে ঝাঁকাও" : "বন্ধ");
         if (enable.isChecked()) startSvc();
         enable.setOnCheckedChangeListener((v, on) -> {
             prefs.edit().putBoolean(Torch.KEY_ENABLED, on).apply();
-            shakeHint.setText(on ? "চালু — দ্রুত এদিক-ওদিক ২ বার ঝাঁকাও" : "বন্ধ");
+            shakeHint.setText(on ? "চালু — দ্রুত ডানে-বামে-ডানে ঝাঁকাও" : "বন্ধ");
             if (on) {
                 startSvc();
                 if (!batteryIgnored()) askBatteryExemption();
@@ -92,6 +99,35 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         renderBattery();
+        handler.post(diagLoop);
+    }
+
+    @Override protected void onPause() {
+        handler.removeCallbacks(diagLoop);
+        super.onPause();
+    }
+
+    /** Live test panel: shows what the shake detector is seeing right now. */
+    private void renderDiag() {
+        if (diag == null) diag = findViewById(R.id.diag);
+        long now = System.currentTimeMillis();
+        StringBuilder sb = new StringBuilder();
+        if (!prefs.getBoolean(Torch.KEY_ENABLED, false)) {
+            sb.append("শেক বন্ধ — উপরের সুইচ অন করো");
+        } else if (!ShakeService.running) {
+            sb.append("✗ শেক সার্ভিস চলছে না");
+        } else if (now - ShakeService.lastEventTime > 1500) {
+            sb.append("✗ সেন্সর থেকে ডাটা আসছে না");
+        } else {
+            sb.append("✓ সেন্সর চলছে (").append(ShakeService.liveRate).append("/সেকেন্ড)\n");
+            sb.append(String.format(Locale.US, "ঝাঁকির জোর: %.1f   (লাগবে %.1f)\n",
+                    ShakeService.livePeak, ShakeService.liveThreshold));
+            sb.append("ঝাঁকি গোনা: ").append(ShakeService.liveStrokes).append(" / ").append(ShakeService.NEEDED_STROKES).append("\n");
+            boolean guard = prefs.getBoolean(Torch.KEY_POCKET, true);
+            sb.append("পকেট সেন্সর: ").append(!guard ? "বন্ধ" : ShakeService.liveInPocket ? "ঢাকা ⚠ (শেক কাজ করবে না)" : "খোলা ✓");
+            if (now - ShakeService.lastTriggerTime < 2000) sb.append("\n\n⚡ শেক ধরা পড়েছে!");
+        }
+        diag.setText(sb.toString());
     }
 
     private boolean batteryIgnored() {
