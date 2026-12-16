@@ -16,6 +16,7 @@ public final class Torch {
     public static final String KEY_BRIGHTNESS = "brightness";   // 1..100 (Android 13+)
     public static final String KEY_VIBRATE_ON = "vibrate_on";
     public static final String KEY_VIBRATE_OFF = "vibrate_off";
+    public static final String KEY_POCKET = "pocket_guard";
 
     private Torch() { }
 
