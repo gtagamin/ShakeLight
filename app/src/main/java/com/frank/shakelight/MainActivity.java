@@ -53,11 +53,11 @@ public class MainActivity extends Activity {
         Switch enable = findViewById(R.id.enable);
         TextView shakeHint = findViewById(R.id.shakeHint);
         enable.setChecked(prefs.getBoolean(Torch.KEY_ENABLED, false));
-        shakeHint.setText(enable.isChecked() ? "চালু — ফোনটা জোরে দুই-তিনবার ঝাঁকাও" : "বন্ধ");
+        shakeHint.setText(enable.isChecked() ? "চালু — দ্রুত এদিক-ওদিক ২ বার ঝাঁকাও" : "বন্ধ");
         if (enable.isChecked()) startSvc();
         enable.setOnCheckedChangeListener((v, on) -> {
             prefs.edit().putBoolean(Torch.KEY_ENABLED, on).apply();
-            shakeHint.setText(on ? "চালু — ফোনটা জোরে দুই-তিনবার ঝাঁকাও" : "বন্ধ");
+            shakeHint.setText(on ? "চালু — দ্রুত এদিক-ওদিক ২ বার ঝাঁকাও" : "বন্ধ");
             if (on) {
                 startSvc();
                 if (!batteryIgnored()) askBatteryExemption();
@@ -71,7 +71,8 @@ public class MainActivity extends Activity {
         findViewById(R.id.autostartButton).setOnClickListener(v -> openAutostart());
 
         // Sensitivity
-        bindSlider(R.id.sensitivity, R.id.sensitivityValue, Torch.KEY_SENSITIVITY, 60, 0);
+        bindSlider(R.id.sensitivity, R.id.sensitivityValue, Torch.KEY_SENSITIVITY, 50, 0);
+        bindSwitch(R.id.pocketGuard, Torch.KEY_POCKET, (v, on) -> { });
 
         // Brightness
         View brightCard = findViewById(R.id.brightnessCard);
