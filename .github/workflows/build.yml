@@ -17,6 +17,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
+      - run: base64 -d app/debug.keystore.b64 > app/debug.keystore
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
