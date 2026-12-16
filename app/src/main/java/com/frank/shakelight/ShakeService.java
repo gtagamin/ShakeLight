@@ -3,6 +3,7 @@ package com.frank.shakelight;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -12,24 +13,29 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
-import android.hardware.camera2.CameraAccessException;
-import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 
-public class ShakeService extends Service implements SensorEventListener {
-    public static final String PREFS = "shake_prefs";
-    public static final String KEY_SENSITIVITY = "sensitivity"; // 0..100, higher = needs less shake
-    public static final String KEY_BRIGHTNESS = "brightness";   // 1..100 (Android 13+)
+public class ShakeService extends Service implements SensorEventListener,
+        SharedPreferences.OnSharedPreferenceChangeListener {
     private static final String CHANNEL = "shake_light";
 
     private SensorManager sensorManager;
     private CameraManager cameraManager;
     private String cameraId;
-    private boolean torchOn = false;
-    private long firstShakeTime = 0;
-    private int shakeCount = 0;
+    private SharedPreferences prefs;
+    private PowerManager.WakeLock wakeLock;
+    private volatile boolean torchOn = false;
+
+    // Shake detection state
+    private final float[] gravity = new float[3];
+    private boolean gravityReady = false;
+    private float threshold = 14f;      // m/s^2 of motion (gravity removed)
+    private long lastPeakTime = 0;
+    private int peakCount = 0;
+    private int lastPeakSign = 0;
     private long lastToggleTime = 0;
 
     private final CameraManager.TorchCallback torchCallback = new CameraManager.TorchCallback() {
@@ -40,26 +46,39 @@ public class ShakeService extends Service implements SensorEventListener {
 
     @Override public void onCreate() {
         super.onCreate();
+        prefs = getSharedPreferences(Torch.PREFS, MODE_PRIVATE);
+        prefs.registerOnSharedPreferenceChangeListener(this);
+        updateThreshold();
+
         cameraManager = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
-        cameraId = findFlashCamera();
+        cameraId = Torch.findFlashCamera(cameraManager);
         if (cameraId != null) cameraManager.registerTorchCallback(torchCallback, null);
+
         sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
         Sensor acc = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         if (acc != null) sensorManager.registerListener(this, acc, SensorManager.SENSOR_DELAY_GAME);
+
+        // Keeps shake detection working while the screen is off.
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ShakeLight::shake");
+        wakeLock.acquire();
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         NotificationManager nm = getSystemService(NotificationManager.class);
         Notification.Builder b;
         if (Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Shake Light", NotificationManager.IMPORTANCE_LOW));
+            nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Shake Light", NotificationManager.IMPORTANCE_MIN));
             b = new Notification.Builder(this, CHANNEL);
         } else {
             b = new Notification.Builder(this);
         }
+        PendingIntent open = PendingIntent.getActivity(this, 0,
+                new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         Notification n = b.setContentTitle("Shake Light চালু আছে")
                 .setContentText("ফোন ঝাঁকালে লাইট জ্বলবে/নিভবে")
                 .setSmallIcon(android.R.drawable.ic_menu_view)
+                .setContentIntent(open)
                 .setOngoing(true)
                 .build();
         if (Build.VERSION.SDK_INT >= 34) {
@@ -70,68 +89,65 @@ public class ShakeService extends Service implements SensorEventListener {
         return START_STICKY;
     }
 
-    private String findFlashCamera() {
-        try {
-            for (String id : cameraManager.getCameraIdList()) {
-                Boolean flash = cameraManager.getCameraCharacteristics(id)
-                        .get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
-                if (Boolean.TRUE.equals(flash)) return id;
-            }
-        } catch (CameraAccessException ignored) { }
-        return null;
+    @Override public void onSharedPreferenceChanged(SharedPreferences p, String key) {
+        if (Torch.KEY_SENSITIVITY.equals(key)) updateThreshold();
     }
 
-    /** Sensitivity 0..100 maps to a g-force threshold of 3.5g (hard shake) down to 1.6g (light shake). */
-    private float threshold() {
-        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-        int s = p.getInt(KEY_SENSITIVITY, 50);
-        return 3.5f - (s / 100f) * 1.9f;
+    /** Sensitivity 0..100 -> needs 22 m/s^2 (hard shake) down to 6 m/s^2 (light flick). */
+    private void updateThreshold() {
+        int s = prefs.getInt(Torch.KEY_SENSITIVITY, 60);
+        threshold = 22f - (s / 100f) * 16f;
     }
 
     @Override public void onSensorChanged(SensorEvent e) {
-        float gx = e.values[0] / SensorManager.GRAVITY_EARTH;
-        float gy = e.values[1] / SensorManager.GRAVITY_EARTH;
-        float gz = e.values[2] / SensorManager.GRAVITY_EARTH;
-        double g = Math.sqrt(gx * gx + gy * gy + gz * gz);
-        if (g < threshold()) return;
+        // Separate gravity from real hand motion with a low-pass filter.
+        final float alpha = 0.8f;
+        if (!gravityReady) {
+            System.arraycopy(e.values, 0, gravity, 0, 3);
+            gravityReady = true;
+            return;
+        }
+        float lx = 0, ly = 0, lz = 0;
+        for (int i = 0; i < 3; i++) gravity[i] = alpha * gravity[i] + (1 - alpha) * e.values[i];
+        lx = e.values[0] - gravity[0];
+        ly = e.values[1] - gravity[1];
+        lz = e.values[2] - gravity[2];
+
+        // Use the dominant axis so a back-and-forth shake shows up as sign changes.
+        float ax = Math.abs(lx), ay = Math.abs(ly), az = Math.abs(lz);
+        float dom = ax >= ay && ax >= az ? lx : (ay >= az ? ly : lz);
+        float mag = (float) Math.sqrt(lx * lx + ly * ly + lz * lz);
+        if (mag < threshold) return;
 
         long now = System.currentTimeMillis();
-        if (now - lastToggleTime < 1200) return;          // cooldown after a toggle
-        if (now - firstShakeTime > 700) {                 // start a new shake gesture
-            firstShakeTime = now;
-            shakeCount = 0;
-        }
-        shakeCount++;
-        if (shakeCount >= 2) {                            // two jerks within 0.7s = a shake
-            shakeCount = 0;
-            lastToggleTime = now;
-            toggleTorch();
-        }
-    }
+        if (now - lastToggleTime < 700) return;              // short cooldown after a toggle
+        int sign = dom >= 0 ? 1 : -1;
 
-    private void toggleTorch() {
-        if (cameraId == null) return;
-        try {
-            boolean turnOn = !torchOn;
-            if (turnOn && Build.VERSION.SDK_INT >= 33) {
-                int max = cameraManager.getCameraCharacteristics(cameraId)
-                        .get(CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL);
-                if (max > 1) {
-                    int pct = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(KEY_BRIGHTNESS, 100);
-                    int level = Math.max(1, Math.round(max * pct / 100f));
-                    cameraManager.turnOnTorchWithStrengthLevel(cameraId, level);
-                    return;
-                }
-            }
-            cameraManager.setTorchMode(cameraId, turnOn);
-        } catch (Exception ignored) { }
+        if (now - lastPeakTime > 500) {                      // too slow: start over
+            peakCount = 1;
+            lastPeakSign = sign;
+            lastPeakTime = now;
+            return;
+        }
+        if (sign != lastPeakSign && now - lastPeakTime > 40) { // direction flipped = one shake stroke
+            peakCount++;
+            lastPeakSign = sign;
+            lastPeakTime = now;
+        }
+        if (peakCount >= 3) {                                 // forth-back-forth = a real shake
+            peakCount = 0;
+            lastToggleTime = now;
+            Torch.set(this, cameraManager, cameraId, !torchOn);
+        }
     }
 
     @Override public void onAccuracyChanged(Sensor s, int a) { }
 
     @Override public void onDestroy() {
         sensorManager.unregisterListener(this);
+        prefs.unregisterOnSharedPreferenceChangeListener(this);
         if (cameraId != null) cameraManager.unregisterTorchCallback(torchCallback);
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         super.onDestroy();
     }
 
