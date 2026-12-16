@@ -3,9 +3,12 @@ package com.frank.shakelight;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.AlarmManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.IntentFilter;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
@@ -15,8 +18,11 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.hardware.camera2.CameraManager;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 
 public class ShakeService extends Service implements SensorEventListener,
         SharedPreferences.OnSharedPreferenceChangeListener {
@@ -28,6 +34,17 @@ public class ShakeService extends Service implements SensorEventListener,
     private SharedPreferences prefs;
     private PowerManager.WakeLock wakeLock;
     private volatile boolean torchOn = false;
+    private Sensor accel;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    public static volatile boolean running = false;
+
+    // Some phones stop sending sensor data when the screen turns off.
+    // Re-registering the sensor right after screen-off brings it back.
+    private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            handler.postDelayed(() -> registerSensor(), 400);
+        }
+    };
 
     // Shake detection state
     private final float[] gravity = new float[3];
@@ -55,8 +72,17 @@ public class ShakeService extends Service implements SensorEventListener,
         if (cameraId != null) cameraManager.registerTorchCallback(torchCallback, null);
 
         sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
-        Sensor acc = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
-        if (acc != null) sensorManager.registerListener(this, acc, SensorManager.SENSOR_DELAY_GAME);
+        // Prefer the "wake-up" accelerometer: it keeps reporting while the phone sleeps.
+        accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER, true);
+        if (accel == null) accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        registerSensor();
+
+        IntentFilter sf = new IntentFilter();
+        sf.addAction(Intent.ACTION_SCREEN_OFF);
+        sf.addAction(Intent.ACTION_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenReceiver, sf, Context.RECEIVER_EXPORTED);
+        else registerReceiver(screenReceiver, sf);
+        running = true;
 
         // Keeps shake detection working while the screen is off.
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
@@ -76,7 +102,7 @@ public class ShakeService extends Service implements SensorEventListener,
         PendingIntent open = PendingIntent.getActivity(this, 0,
                 new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         Notification n = b.setContentTitle("Shake Light চালু আছে")
-                .setContentText("ফোন ঝাঁকালে লাইট জ্বলবে/নিভবে")
+                .setContentText("স্ক্রিন বন্ধ থাকলেও ফোন ঝাঁকালে লাইট জ্বলবে/নিভবে")
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setContentIntent(open)
                 .setOngoing(true)
@@ -87,6 +113,31 @@ public class ShakeService extends Service implements SensorEventListener,
             startForeground(1, n);
         }
         return START_STICKY;
+    }
+
+    private void registerSensor() {
+        if (accel == null) return;
+        sensorManager.unregisterListener(this);
+        gravityReady = false;
+        sensorManager.registerListener(this, accel, SensorManager.SENSOR_DELAY_GAME, 0);
+    }
+
+    /** App swiped away from recents: bring the service back a second later. */
+    @Override public void onTaskRemoved(Intent rootIntent) {
+        if (getSharedPreferences(Torch.PREFS, MODE_PRIVATE).getBoolean(Torch.KEY_ENABLED, false)) {
+            Intent i = new Intent(this, ShakeService.class);
+            PendingIntent pi = Build.VERSION.SDK_INT >= 26
+                    ? PendingIntent.getForegroundService(this, 7, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)
+                    : PendingIntent.getService(this, 7, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
+            am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1000, pi);
+        }
+        super.onTaskRemoved(rootIntent);
+    }
+
+    static void start(Context c) {
+        Intent i = new Intent(c, ShakeService.class);
+        if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i);
     }
 
     @Override public void onSharedPreferenceChanged(SharedPreferences p, String key) {
@@ -144,7 +195,10 @@ public class ShakeService extends Service implements SensorEventListener,
     @Override public void onAccuracyChanged(Sensor s, int a) { }
 
     @Override public void onDestroy() {
+        running = false;
+        handler.removeCallbacksAndMessages(null);
         sensorManager.unregisterListener(this);
+        try { unregisterReceiver(screenReceiver); } catch (Exception ignored) { }
         prefs.unregisterOnSharedPreferenceChangeListener(this);
         if (cameraId != null) cameraManager.unregisterTorchCallback(torchCallback);
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
