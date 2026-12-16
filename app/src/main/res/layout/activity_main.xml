@@ -136,6 +136,42 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
+        <!-- Live shake test card -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/card"
+            android:orientation="vertical"
+            android:padding="18dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="শেক টেস্ট (লাইভ)"
+                android:textColor="#FFFFFF"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="ফোন ঝাঁকিয়ে দেখো 'ঝাঁকির জোর' কত ওঠে। 'লাগবে'-এর চেয়ে কম উঠলে সেনসিটিভিটি বাড়াও।"
+                android:textColor="#8A93A3"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/diag"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:fontFamily="monospace"
+                android:lineSpacingExtra="4dp"
+                android:textColor="#C9D1DC"
+                android:textSize="14sp" />
+        </LinearLayout>
+
         <!-- Brightness card -->
         <LinearLayout
             android:id="@+id/brightnessCard"
